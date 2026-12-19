@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="PayCore Lab">
+<title>PayCore Lab</title>
+<meta name="claude:search" content="Offline payroll lab for India. Keep employee master data, migrate legacy CSV files, run payroll with PF, ESI, professional tax and TDS rules, and validate payroll results from any system. Data stays in the browser. Similar to a payroll calculator or payroll audit tool.">
+<style>
+:root{--bg:#f3f5f2;--fg:#17201b;--card:#fff;--ac:#1f5f4a;--mu:#66726b;--bd:#d6dcd7;--bad:#b3261e;--wn:#8a5a00}
+@media(prefers-color-scheme:dark){:root{--bg:#121714;--fg:#e8eee9;--card:#1b231e;--ac:#5fc9a1;--mu:#92a198;--bd:#2e3a33;--bad:#f2928b;--wn:#e8b85a}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.4 ui-rounded,-apple-system,system-ui,sans-serif;background:var(--bg);color:var(--fg);padding:env(safe-area-inset-top) 0 calc(64px + env(safe-area-inset-bottom))}
+main{padding:12px;max-width:820px;margin:auto}
+.c{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:12px;margin:0 0 12px}
+h2{font-size:17px;margin:0 0 6px}
+input,select,textarea,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:9px;width:100%;margin:3px 0}
+button{background:var(--ac);color:var(--bg);border:0;font-weight:600}
+button.s{background:var(--card);color:var(--fg);border:1px solid var(--bd)}
+textarea{height:120px;font:12px ui-monospace,monospace}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--bd);padding-bottom:env(safe-area-inset-bottom)}
+nav a{flex:1;text-align:center;padding:13px 0;font-size:13px;color:var(--mu);text-decoration:none}
+nav a.on{color:var(--ac);font-weight:700;box-shadow:inset 0 2px var(--ac)}
+.t{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:12px}
+td,th{padding:6px 5px;border-bottom:1px solid var(--bd);text-align:left;white-space:nowrap}
+.r{text-align:right}.bad{color:var(--bad)}.wn{color:var(--wn)}.mu{color:var(--mu);font-size:12px}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+pre{white-space:pre-wrap;font-size:12px;margin:0}
+</style></head><body>
+<main id="main"></main><nav id="nav"></nav>
+<script>
+const $=s=>document.querySelector(s),H=(e,h)=>e.innerHTML=h;
+const E=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const r2=x=>Math.round((x+Number.EPSILON)*100)/100;
+const hash=s=>{let x=5381;for(const c of s)x=((x*33)^c.charCodeAt(0))>>>0;return x.toString(16)};
+// ---- storage (IndexedDB, on-device only)
+const db=new Promise((r,j)=>{try{const q=indexedDB.open('paycore',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>r(q.result);q.onerror=()=>j()}catch(e){j(e)}});db.catch(()=>{});
+const kv=async(k,v)=>{try{const d=await db;return await new Promise((r,j)=>{const s=d.transaction('kv',v===undefined?'readonly':'readwrite').objectStore('kv');const q=v===undefined?s.get(k):s.put(v,k);q.onsuccess=()=>r(q.result);q.onerror=()=>r()})}catch(e){return undefined}};
+// ---- safe expression evaluator (no eval) for earnings formulas
+function ev(src,vars,used){
+const t=src.match(/[A-Za-z_]\w*|\d+\.?\d*|>=|<=|==|!=|[-+*\/(),<>]/g)||[];let i=0;const pk=()=>t[i],nx=()=>t[i++];
+const F={min:Math.min,max:Math.max,round:Math.round,floor:Math.floor,ceil:Math.ceil,if:(c,a,b)=>c?a:b};
+function cmp(){let a=add();while(['>','<','>=','<=','==','!='].includes(pk())){const o=nx(),b=add();a=o=='>'?+(a>b):o=='<'?+(a<b):o=='>='?+(a>=b):o=='<='?+(a<=b):o=='=='?+(a==b):+(a!=b)}return a}
+function add(){let a=mul();while(pk()=='+'||pk()=='-'){const o=nx(),b=mul();a=o=='+'?a+b:a-b}return a}
+function mul(){let a=un();while(pk()=='*'||pk()=='/'){const o=nx(),b=un();a=o=='*'?a*b:(b?a/b:0)}return a}
+function un(){if(pk()=='-'){nx();return -un()}return pr()}
+function pr(){const x=nx();if(x=='('){const v=cmp();nx();return v}
+if(/^\d/.test(x))return +x;
+if(pk()=='('){nx();const a=[];while(pk()!=')'&&i<t.length){a.push(cmp());if(pk()==',')nx()}nx();if(!F[x])throw 'unknown function '+x;return F[x](...a)}
+if(!(x in vars))throw 'unknown name '+x;used[x]=vars[x];return vars[x]}
+const v=cmp();if(i<t.length)throw 'syntax error in '+src;return v}
+// ---- rules as data. Statutory values verified Dec 2026; re-verify before production use.
+const RULES={version:'IN-2026-12',
+comps:[{c:'BASIC',f:'basic*f'},{c:'HRA',f:'BASIC*0.4'},{c:'SPL',f:'special*f'},{c:'GROSS',f:'BASIC+HRA+SPL'}],
+stat:{
+pf:{rate:.12,codeWage:1,ceil:[['2014-09-01',15000],['2026-09-17',25000]]},
+esi:{ee:.0075,er:.0325,thr:21000},
+pt:{TN:{h:1,t:[[21000,0],[30000,180],[45000,425],[60000,930],[75000,1025],[1e12,1250]],old:[[21000,0],[30000,135],[45000,315],[60000,690],[75000,1025],[1e12,1250]]},
+KA:{t:[[25000,0],[1e12,200]],feb:300}},
+tax:{sd:75000,slabs:[[400000,0],[800000,.05],[1200000,.1],[1600000,.15],[2000000,.2],[2400000,.25],[1e12,.3]],rebate:60000,rebLim:1200000,cess:.04}}};
+const ST=()=>S.rules.stat;
+const slab=(t,x)=>t.find(r=>x<=r[0])[1];
+function ceilFor(ym){const s=ym+'-01',e=ym+'-31';let cur=ST().pf.ceil[0][1];const c=[];for(const[d,v]of ST().pf.ceil){if(d<=s)cur=v;else if(d<=e)c.push(v)}return[cur,...c]}
+function ptFor(st,ym,g,old){const T=ST().pt[st];if(!T)return old?[]:[0];
+if(T.h){const t=old?T.old:T.t;if(!t)return[];const h=slab(t,g*6);return[h,Math.round(h/6)]}
+if(old)return[];const a=slab(T.t,g);return[ym.slice(5)=='02'&&a>0&&T.feb?T.feb:a]}
+function tds(g){const T=ST().tax;const ti=Math.max(0,g*12-T.sd);let tax=0,p=0;for(const[l,r]of T.slabs){if(ti>p)tax+=(Math.min(ti,l)-p)*r;p=l}
+tax=ti<=T.rebLim?Math.max(0,tax-T.rebate):Math.min(tax,ti-T.rebLim);return r2(tax*(1+T.cess)/12)}
+function expect(b,g,ym,st){const P=ST().pf,Q=ST().esi,cs=ceilFor(ym),w=Math.max(b,P.codeWage?.5*g:0),R=Math.round,el=g<=Q.thr;
+return{w,pf:cs.map(c=>R(P.rate*Math.min(w,c))),pfOld:cs.map(c=>R(P.rate*Math.min(b,c))),pfHi:[R(P.rate*w)],
+esi:[el?Math.ceil(Q.ee*g-1e-9):0],esiEr:[el?Math.ceil(Q.er*g-1e-9):0],pt:ptFor(st,ym,g),ptOld:ptFor(st,ym,g,1),tds:tds(g)}}
+// ---- master-data payroll calculation with trace
+function calc(e,ym,rules,st){const [y,m]=ym.split('-').map(Number),wd=new Date(y,m,0).getDate(),pd=Math.max(0,wd-(+e.lop||0));
+const v={basic:+e.basic,special:+e.special,f:pd/wd},tr=[];
+for(const k of rules.comps){const used={};const x=r2(ev(k.f,v,used));v[k.c]=x;tr.push({c:k.c,f:k.f,in:used,v:x})}
+const s=e.state||st,X=expect(v.BASIC,v.GROSS,ym,s),L=a=>a[a.length-1],put=(c,f,x,i)=>{v[c]=x;tr.push({c,f,in:i,v:x})};
+put('PF_EE','12% x min(PF wages, ceiling), PF wages = max(basic, 50% of gross)',L(X.pf),{pfWages:X.w,ceiling:L(ceilFor(ym))});
+put('PF_ER','same base as employee share',L(X.pf),{});
+put('ESI_EE','0.75% of gross if gross <= threshold, rounded up',X.esi[0],{gross:v.GROSS,threshold:ST().esi.thr});
+put('ESI_ER','3.25% of gross if eligible, rounded up',X.esiEr[0],{});
+put('PT','state slab '+s+' (monthly accrual)',L(X.pt),{state:s});
+put('TDS','new regime, annualised gross, std deduction, rebate, 4% cess',X.tds,{annualGross:v.GROSS*12});
+put('NET','GROSS - PF_EE - ESI_EE - PT - TDS',r2(v.GROSS-v.PF_EE-v.ESI_EE-v.PT-v.TDS),{});
+const cs=[...rules.comps.map(k=>k.c),'PF_EE','PF_ER','ESI_EE','ESI_ER','PT','TDS','NET'];
+return{id:e.id,name:e.name,wd,pd,tr,v:Object.fromEntries(cs.map(c=>[c,v[c]]))}}
+// ---- helpers
+function csv(s,d=','){const R=[];let r=[],f='',q=0;s=s.replace(/\r/g,'');for(let i=0;i<s.length;i++){const c=s[i];
+if(q){if(c=='"'){if(s[i+1]=='"'){f+='"';i++}else q=0}else f+=c}
+else if(c=='"')q=1;else if(c==d){r.push(f);f=''}else if(c=='\n'){r.push(f);R.push(r);r=[];f=''}else f+=c}
+if(f||r.length){r.push(f);R.push(r)}return R.filter(x=>x.join('').trim())}
+const out=rows=>rows.map(r=>r.map(x=>/[",\n]/.test(x)?'"'+String(x).replace(/"/g,'""')+'"':x).join(',')).join('\n');
+function dl(n,t){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t]));a.download=n;a.click()}
+function rd(el,id){const fr=new FileReader();fr.onload=()=>$('#'+id).value=fr.result;fr.readAsText(el.files[0])}
+const nm=s=>String(s??'').toLowerCase().replace(/[^a-z0-9]/g,'');
+const num=s=>{const x=parseFloat(String(s??'').replace(/[₹,\s]/g,''));return isNaN(x)?NaN:x};
+const num2=s=>{s=String(s??'').trim();if(!s)return NaN;const n=/^\(.*\)$|-$|^-|dr$/i.test(s);const x=parseFloat(s.replace(/[^\d.]/g,''));return isNaN(x)?NaN:n?-x:x};
+const F=['id','name','doj','state','plant','basic','special','lop','status'];
+const SY={id:['empno','empid','employeeid','id','employeenumber','pernr','empcode','employeecode','employeeno','personnelnumber','staffid'],name:['name','employeename','ename'],doj:['doj','dateofjoining','joiningdate','joindate'],state:['state','workstate'],plant:['plant','location','site','unit'],basic:['basic','basicpay','basicsalary'],special:['special','specialallow','specialallowance'],lop:['lop','lopdays'],status:['status','empstatus']};
+function dt(s){s=String(s||'').trim();let m=s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/),y,mo,d;
+if(m){d=+m[1];mo=+m[2];y=+m[3]}else if(m=s.match(/^(\d{4})-(\d{2})-(\d{2})$/)){y=+m[1];mo=+m[2];d=+m[3]}else return'';
+const o=new Date(y,mo-1,d);return o.getMonth()==mo-1&&o.getDate()==d?`${y}-${String(mo).padStart(2,'0')}-${String(d).padStart(2,'0')}`:''}
+function conv(o){const e={id:String(o.id||'').trim(),name:String(o.name||'').trim(),doj:dt(o.doj),state:String(o.state||'').trim().toUpperCase(),plant:String(o.plant||'').trim(),basic:num(o.basic),special:num(o.special||0),lop:num(o.lop||0),status:/^(i|t|inactive|0)/i.test(String(o.status||'a').trim())?'Inactive':'Active'};
+const p=[];if(!e.id)p.push('missing id');if(!e.name)p.push('missing name');if(!e.doj&&!o._nodoj)p.push('invalid date of joining');
+if(!(e.basic>0))p.push('basic must be above 0');if(isNaN(e.special)||e.special<0)p.push('invalid special allowance');if(isNaN(e.lop)||e.lop<0)p.push('invalid LOP days');
+if(e.state&&!ST().pt[e.state]&&e.state!='NONE')p.push('no PT table for state '+e.state);return{e,p}}
+const SAMPLE=`Emp No,Employee Name,Date of Joining,Basic Pay,Special Allow,Location,Status
+E001,Ravi Kumar,15/06/2019,"32,000","18,000",Erode,A
+E002,Meena S,01/02/2021,"18,000","9,000",Chennai,A
+E003,Arun P,2022-03-10,45000,30000,Erode,A
+E004,Lakshmi N,31/02/2020,"20,000","5,000",Coimbatore,A
+E005,Karthik R,12/12/2018,0,4000,Erode,I
+E001,Duplicate Row,01/01/2020,10000,0,Erode,A
+E006,Divya M,05/09/2023,"14,000","6,000",Chennai,A
+E007,Sundar V,10/10/2024,8000,3000,Erode,A
+E008,Ganesh K,01/04/2022,"60,000","40,000",Erode,A`;
+// ---- universal result-file understanding: aliases to canonical items
+const AL={BASIC:['basic','basicpay','basicsalary','basicwages'],DA:['da','dearnessallowance'],HRA:['hra','houserentallowance'],
+GROSS:['gross','grosspay','grosssalary','totalearnings','grossearnings','grosswages','grossamount'],
+PF_EE:['pf','epf','pfemployee','employeepf','pfee','providentfund','employeeprovidentfund','pfcontribution','eepf'],
+PF_ER:['pfer','employerpf','pfemployer','employerprovidentfund','erpf'],
+ESI_EE:['esi','esic','esiemployee','employeeesi','esiee','eeesi'],ESI_ER:['esier','esiemployer','employeresi','employeresic'],
+PT:['pt','professionaltax','proftax','ptax'],TDS:['tds','incometax','taxdeducted','tdsonsalary','itax'],
+NET:['net','netpay','netsalary','takehome','netpayable','netamount']};
+const CN=['component','wagetype','wagetypetext','payelement','payhead','paycode','item','description','earningdeduction'],AM=['amount','value','amt','amountinr'];
+const canon=h=>{const n=nm(h);if(!n)return'';for(const k in AL)if(AL[k].includes(n))return k;for(const k in AL)if(AL[k].some(a=>a.length>5&&n.includes(a)))return k;return''};
+function parseAny(t){t=t.trim();let R,d=',';
+if(/^[\[{]/.test(t)){let j=JSON.parse(t);if(!Array.isArray(j))j=Object.values(j).find(Array.isArray)||[j];const h=[...new Set(j.flatMap(Object.keys))];R=[h,...j.map(o=>h.map(k=>o[k]??''))];d='json'}
+else{const L=t.split(/\r?\n/).slice(0,8);d=[',','\t',';','|'].map(c=>[c,L.reduce((a,l)=>a+l.split(c).length-1,0)]).sort((a,b)=>b[1]-a[1])[0][0];R=csv(t,d)}
+let hr=0,best=-1;R.slice(0,10).forEach((r,i)=>{const s=r.filter(x=>canon(x)||SY.id.includes(nm(x))||CN.includes(nm(x))||AM.includes(nm(x))).length;if(s>best){best=s;hr=i}});
+const hdr=R[hr],rows=R.slice(hr+1).filter(r=>r.length>1);
+const map=hdr.map(h=>SY.id.includes(nm(h))?'id':SY.name.includes(nm(h))?'name':CN.includes(nm(h))?'COMPONENT':AM.includes(nm(h))?'AMOUNT':canon(h));
+return{d,hr,hdr,rows,map}}
+function recs(){const idc=P.map.indexOf('id'),nc=P.map.indexOf('name'),cc=P.map.indexOf('COMPONENT'),ac=P.map.indexOf('AMOUNT'),O={};
+P.rows.forEach(r=>{const id=String(r[idc]??'').trim();if(!id)return;const o=O[id]=O[id]||{id,name:nc>=0?r[nc]:'',v:{}};
+if(cc>=0&&ac>=0){const k=canon(r[cc]);if(k){const n=num2(r[ac]);if(!isNaN(n))o.v[k]=(o.v[k]||0)+n}}
+else P.map.forEach((m,i)=>{if(AL[m]){const n=num2(r[i]);if(!isNaN(n))o.v[m]=n}})});return O}
+// ---- state
+let S={emps:[],run:null,rules:RULES,cfg:{ym:new Date().toISOString().slice(0,7),st:'TN'},tab:'m'},M=null,P=null;
+const save=()=>kv('s',{emps:S.emps,run:S.run,rules:S.rules,cfg:S.cfg});
+const T={m:'Master',g:'Migrate',r:'Run',v:'Validate',u:'Rules'};
+function go(t){S.tab=t;H($('#nav'),Object.keys(T).map(k=>`<a href="#" class="${k==t?'on':''}" onclick="go('${k}');return false">${T[k]}</a>`).join(''));H($('#main'),V[t]());scrollTo(0,0)}
+const stSel=id=>`<select id="${id}">${['TN','KA','NONE'].map(s=>`<option ${s==S.cfg.st?'selected':''}>${s}</option>`).join('')}</select>`;
+const V={
+m:()=>{const bad=S.emps.filter(e=>conv({...e,_nodoj:e._src=='results file'}).p.length).length;
+return`<div class=c><h2>Employee master (${S.emps.length})</h2><div class=mu>Stored only on this device. ${bad?bad+' record(s) fail checks.':'All records pass checks.'}</div>
+<div class=g>${F.map(f=>`<input id="f_${f}" placeholder="${f}${f=='doj'?' dd/mm/yyyy':f=='state'?' TN or KA':''}" ${['basic','special','lop'].includes(f)?'inputmode=decimal':''}>`).join('')}</div>
+<button onclick="addE()">Save employee</button><div id=msg class="mu bad"></div></div>
+<div class="c t"><table><tr><th>ID<th>Name<th>Basic<th>Status</tr>${S.emps.map(e=>`<tr onclick="edit('${E(e.id)}')"><td>${E(e.id)}<td>${E(e.name)}<td class=r>${e.basic}<td>${e.status}</tr>`).join('')}</table>
+<div class=mu>Tap a row to edit it. Blank state uses the run setting.</div><button class=s onclick="delE()">Delete the employee ID in the form</button><button class=s onclick="dl('employees.json',JSON.stringify(S.emps,null,1))">Export employees (JSON)</button></div>`},
+g:()=>`<div class=c><h2>Data migration</h2><div class=mu>Paste a legacy CSV or pick a file. Nothing leaves your phone.</div>
+<textarea id=src placeholder="Legacy CSV with a header row"></textarea><input type=file accept=".csv,text/csv,text/plain" onchange="rd(this,'src')">
+<div class=g><button class=s onclick="$('#src').value=SAMPLE">Load sample</button><button onclick="ana()">Analyse</button></div></div><div id=mp></div><div id=res></div>`,
+r:()=>{const R=S.run;return`<div class=c><h2>Payroll run</h2><div class=g><input type=month id=ym value="${R?R.ym:S.cfg.ym}">${stSel('rst')}</div><button onclick="runP()">Run payroll for active employees</button>
+${R?`<div class=mu>Last run ${R.ym}, rules ${E(R.rv)} (#${R.h}), ${R.rows.length} employees</div>`:'<div class=mu>No run yet. Add employees first.</div>'}</div>${R?tbl(R):''}<div id=tr></div>`},
+v:()=>`<div class=c><h2>Validate payroll results from any system</h2><div class=mu>Paste or pick a CSV, TSV, semicolon, pipe or JSON file. The format, header row, layout and columns are detected, and you can correct the mapping. Each employee is recalculated from the statutory rules and compared.</div>
+<textarea id=oth placeholder="Payroll results from any system"></textarea><input type=file accept=".csv,.tsv,.txt,.json,text/*" onchange="rd(this,'oth')">
+<div class=g><input type=month id=vym value="${S.cfg.ym}">${stSel('vst')}</div><input id=tol inputmode=decimal value=1 placeholder="Tolerance in rupees">
+<div class=g><button class=s onclick="sampleOth()">Make sample file</button><button onclick="anaV()">Analyse file</button></div></div><div id=vp></div><div id=vr></div>`,
+u:()=>`<div class=c><h2>Rules (data, not code)</h2><div class=mu>Statutory values checked in December 2026 from PIB, EPFO and state sources. Re-verify before real use. Earnings formulas run in a safe evaluator.</div>
+<textarea id=rj style="height:320px">${E(JSON.stringify(S.rules,null,1))}</textarea><div class=g><button class=s onclick="S.rules=RULES;save();go('u')">Reset to sample</button><button onclick="saveR()">Save rules</button></div><div id=rm class="mu bad"></div></div>`
+};
+// ---- master actions
+function addE(){const o={};F.forEach(f=>o[f]=$('#f_'+f).value);const{e,p}=conv(o);if(p.length)return H($('#msg'),E(p.join('; ')));
+const i=S.emps.findIndex(x=>x.id==e.id);i<0?S.emps.push(e):S.emps[i]=e;save();go('m')}
+function edit(id){const e=S.emps.find(x=>x.id==id);if(e){F.forEach(f=>$('#f_'+f).value=e[f]??'');scrollTo(0,0)}}
+function delE(){const id=$('#f_id').value.trim();S.emps=S.emps.filter(x=>x.id!=id);save();go('m')}
+// ---- migration
+function ana(){const R=csv($('#src').value);if(R.length<2)return H($('#mp'),'<div class="c bad">Add a CSV with a header and at least one row.</div>');
+M={h:R[0],rows:R.slice(1)};
+H($('#mp'),`<div class=c><h2>Map ${M.rows.length} rows</h2>${F.map(f=>{const a=M.h.findIndex(x=>SY[f].includes(nm(x)));return`<label class=mu>${f}<select id="mp_${f}"><option value=-1>(none)</option>${M.h.map((x,i)=>`<option value=${i} ${i==a?'selected':''}>${E(x)}</option>`).join('')}</select></label>`}).join('')}
+<div class=g><button class=s onclick="dry(0)">Dry run</button><button onclick="dry(1)">Load valid rows</button></div></div>`)}
+function dry(load){const ix=F.map(f=>+$('#mp_'+f).value),seen={},ok=[],bad=[];
+M.rows.forEach((r,n)=>{const o={};F.forEach((f,j)=>o[f]=ix[j]>=0?r[ix[j]]:'');const{e,p}=conv(o);
+if(e.id&&seen[e.id])p.push('duplicate id, first seen on row '+seen[e.id]);else if(e.id)seen[e.id]=n+2;
+e._src='legacy row '+(n+2);p.length?bad.push({n:n+2,id:e.id,p}):ok.push(e)});
+if(load){ok.forEach(e=>{const i=S.emps.findIndex(x=>x.id==e.id);i<0?S.emps.push(e):S.emps[i]=e});save()}
+H($('#res'),`<div class=c><h2>${load?'Loaded':'Dry run'}: ${ok.length} valid, ${bad.length} exceptions</h2>${bad.length?'<div class=t><table><tr><th>Row<th>ID<th>Reason</tr>'+bad.map(b=>`<tr><td>${b.n}<td>${E(b.id)}<td class=bad>${E(b.p.join('; '))}</tr>`).join('')+'</table></div>':''}</div>`)}
+// ---- payroll run
+function runP(){const ym=$('#ym').value,st=$('#rst').value,rows=[];S.cfg={ym,st};
+for(const e of S.emps.filter(e=>e.status=='Active')){try{rows.push(calc(e,ym,S.rules,st))}catch(x){rows.push({id:e.id,name:e.name,err:String(x),v:{},tr:[]})}}
+S.run={ym,st,rv:S.rules.version,h:hash(JSON.stringify(S.rules)),at:Date.now(),rows};save();go('r')}
+function tbl(R){const sum=R.rows.reduce((a,r)=>a+(r.v.NET||0),0);
+return`<div class="c t"><table><tr><th>ID<th>Name<th class=r>Gross<th class=r>PF<th class=r>ESI<th class=r>PT<th class=r>TDS<th class=r>Net</tr>${R.rows.map((r,i)=>`<tr onclick="trc(${i})"><td>${E(r.id)}<td>${E(r.name)}${r.err?`<td colspan=6 class=bad>error`:`<td class=r>${r.v.GROSS}<td class=r>${r.v.PF_EE}<td class=r>${r.v.ESI_EE}<td class=r>${r.v.PT}<td class=r>${r.v.TDS}<td class=r>${r.v.NET}`}</tr>`).join('')}
+<tr><th colspan=7>Total net<th class=r>${r2(sum)}</tr></table><div class=mu>Tap an employee to see the calculation trace.</div><button class=s onclick="expRun()">Export results (CSV)</button></div>`}
+function trc(i){const r=S.run.rows[i];H($('#tr'),`<div class=c><h2>${E(r.id)} ${E(r.name)}</h2>${r.err?`<div class=bad>${E(r.err)}</div>`:`<div class=mu>${r.pd} of ${r.wd} days paid</div><pre>${r.tr.map(x=>`${x.c} = ${x.v}\n  ${x.f}\n  using ${E(JSON.stringify(x.in))}`).join('\n')}</pre>`}</div>`);$('#tr').scrollIntoView()}
+function expRun(){const R=S.run,cs=Object.keys(R.rows.find(r=>!r.err)?.v||{});dl('payroll-'+R.ym+'.csv',out([['id','name',...cs],...R.rows.map(r=>[r.id,r.name,...cs.map(c=>r.v[c]??'')])]))}
+// ---- validation engine
+function anaV(){const t=$('#oth').value;if(!t.trim())return;try{P=parseAny(t)}catch(x){return H($('#vp'),`<div class="c bad">Could not read the file: ${E(String(x))}</div>`)}
+const opts=['','id','name','COMPONENT','AMOUNT',...Object.keys(AL)];
+H($('#vp'),`<div class=c><h2>Detected: ${P.rows.length} rows, ${P.d=='\t'?'tab':P.d} format, header on line ${P.hr+1}, ${P.map.includes('COMPONENT')?'one row per component':'one row per employee'}</h2>
+<div class=mu>Check each column. Choose blank to ignore a column.</div>${P.hdr.map((h,i)=>`<label class=mu>${E(h)}<select id="pm_${i}">${opts.map(o=>`<option ${o==P.map[i]?'selected':''}>${o}</option>`).join('')}</select></label>`).join('')}
+<div class=g><button class=s onclick="loadM()">Load employees to master</button><button onclick="valV()">Validate</button></div></div>`)}
+function setMap(){P.map=P.hdr.map((h,i)=>$('#pm_'+i).value)}
+function loadM(){setMap();const O=recs();let n=0;for(const id in O){const o=O[id],v=o.v,b=v.BASIC;if(!(b>0)||S.emps.some(e=>e.id==id))continue;
+S.emps.push({id,name:o.name||id,doj:'',state:'',plant:'',basic:b,special:Math.max(0,r2((v.GROSS||0)-b-(v.HRA??.4*b))),lop:0,status:'Active',_src:'results file'});n++}
+save();H($('#vr'),`<div class=c>Added ${n} new employees to master from the file. Existing ids were left unchanged.</div>`)}
+function valV(){setMap();const O=recs(),ym=$('#vym').value,st=$('#vst').value,tol=+$('#tol').value||1;S.cfg={ym,st};save();
+const FD=[],near=(a,A)=>A.some(z=>Math.abs(a-z)<=tol);let okc=0;
+for(const id in O){const o=O[id],v=o.v,e=S.emps.find(x=>x.id==id),m=e?calc(e,ym,S.rules,st):null,s=e?.state||st,n0=FD.length;
+const add=(item,th,ex,kind,msg)=>FD.push({id,item,th,ex,kind,msg}),b=(v.BASIC||0)+(v.DA||0),g=v.GROSS;
+if(!e)add('Employee','','','Data','Not in master data, so no master-based comparison (use Load employees to master)');
+if(g!=null&&b>0){const X=expect(b,g,ym,s),L=a=>a[a.length-1];
+for(const k of['PF_EE','PF_ER'])if(v[k]!=null&&!near(v[k],X.pf)){const hi=near(v[k],X.pfHi),old=near(v[k],X.pfOld);
+add(k,v[k],L(X.pf),hi?'Review':'Calculation',hi?'Above the PF wage ceiling: valid only with a voluntary joint option, so confirm consent':old?'PF wage ignores the Code wages rule (at least 50% of remuneration)':'Not 12% of PF wages capped at the ceiling')}
+for(const[k,a]of[['ESI_EE',X.esi],['ESI_ER',X.esiEr]])if(v[k]!=null&&!near(v[k],a))add(k,v[k],a[0],'Calculation',a[0]==0?'Deducted although gross is above the ESI threshold (unless the contribution-period rule applies)':v[k]==0?'Not deducted although gross is within the ESI threshold':'Not the statutory rate on gross, rounded up');
+if(v.PT!=null&&!near(v.PT,X.pt)&&!(v.PT==0&&ST().pt[s]?.h)){const old=near(v.PT,X.ptOld);add('PT',v.PT,L(X.pt),old?'Review':'Calculation',old?'Uses the superseded slab (Chennai revision from 1 Oct 2024); confirm the local body rate':'Does not match the '+s+' slab')}
+if(v.TDS!=null&&Math.abs(v.TDS-X.tds)>Math.max(100,.1*X.tds))add('TDS',v.TDS,X.tds,'Review','Advisory only: TDS depends on regime, declarations and year-to-date tax. New regime estimate shown')}
+else if(g==null||!(b>0))add('Inputs','','','Data','Basic or gross missing in the file, so statutory checks were skipped');
+if(v.NET!=null&&g!=null){const d=['PF_EE','ESI_EE','PT','TDS'].reduce((a,k)=>a+(v[k]||0),0),x=r2(g-d);if(Math.abs(v.NET-x)>tol)add('NET',v.NET,x,'Arithmetic','Net differs from gross minus listed deductions by '+r2(v.NET-x)+': unlisted deductions or earnings, or an error')}
+if(m)for(const k of['BASIC','GROSS','PF_EE','ESI_EE'])if(v[k]!=null&&!FD.slice(n0).some(f=>f.item==k)&&Math.abs(v[k]-m.v[k])>tol)add(k,v[k],m.v[k],'Data',`Differs from the master-based calculation (their basic ${v.BASIC??'n/a'} vs master ${m.v.BASIC}, their gross ${g??'n/a'} vs ${m.v.GROSS}): check basic, paid days and allowances`);
+if(FD.length==n0)okc++}
+const mis=S.emps.filter(e=>e.status=='Active'&&!O[e.id]).map(e=>e.id);window.FD=FD;
+const cnt=k=>FD.filter(f=>f.kind==k).length,cls={Calculation:'bad',Data:'wn',Arithmetic:'bad',Review:'wn'};
+H($('#vr'),`<div class=c><h2>${okc} of ${Object.keys(O).length} employees clean</h2><div class=mu>Calculation errors ${cnt('Calculation')}, data differences ${cnt('Data')}, arithmetic ${cnt('Arithmetic')}, to review ${cnt('Review')}. In master but missing from file: ${mis.join(', ')||'none'}.${ceilFor(ym).length>1?' This month straddles a PF ceiling change; both ceilings are accepted.':''}</div>
+${FD.length?`<div class=t><table><tr><th>ID<th>Item<th class=r>Theirs<th class=r>Expected<th>Cause<th>Why</tr>${FD.map(f=>`<tr><td>${E(f.id)}<td>${f.item}<td class=r>${f.th}<td class=r>${f.ex}<td class="${cls[f.kind]}">${f.kind}<td>${E(f.msg)}</tr>`).join('')}</table></div><button class=s onclick="dl('findings.csv',out([['id','item','theirs','expected','cause','why'],...FD.map(f=>[f.id,f.item,f.th,f.ex,f.kind,f.msg])]))">Export findings (CSV)</button>`:''}</div>`)}
+function sampleOth(){const R=S.run;if(!R)return H($('#vr'),'<div class="c bad">Run payroll first so the sample matches your master.</div>');
+const ym=R.ym,st=R.st,f=n=>'"'+n.toLocaleString('en-IN')+'"',L=['Payroll Register - Sample ERP export',['Emp Code','Employee Name','Basic Pay','HRA','Gross Salary','Employee PF','ESI','Prof Tax','TDS','Net Pay'].join(';')];
+R.rows.filter(r=>!r.err).slice(0,6).forEach((r,i)=>{let b=r.v.BASIC,h=r.v.HRA,g=r.v.GROSS,X=expect(b,g,ym,st),pf=X.pf.slice(-1)[0],es=X.esi[0],pt=X.pt.slice(-1)[0],td=X.tds;
+if(i==5)pf=X.pfHi[0];if(i==2)es=Math.ceil(g*.0075);if(i==3)td+=500;
+if(i==4){g+=3000;const Y=expect(b,g,ym,st);pf=Y.pf.slice(-1)[0];es=Y.esi[0];pt=Y.pt.slice(-1)[0];td=Y.tds}
+let net=r2(g-pf-es-pt-td);if(i==1)net-=250;L.push([r.id,r.name,f(b),f(h),f(g),pf,es,pt,td,f(net)].join(';'))});
+$('#oth').value=L.join('\n');$('#vym').value=ym}
+function saveR(){try{const x=JSON.parse($('#rj').value);if(!x.comps||!x.stat)throw'rules need comps and stat';
+const old=S.rules;S.rules=x;try{calc({id:'t',name:'t',basic:1000,special:0,lop:0},'2026-10',x,'TN')}catch(e){S.rules=old;throw e}save();H($('#rm'),'Saved.')}catch(e){H($('#rm'),E(String(e)))}}
+(async()=>{const d=await kv('s');if(d)Object.assign(S,d);if(!S.rules.stat||S.rules.version!=RULES.version)S.rules=RULES;navigator.storage?.persist?.();go('m')})();
+</script></body></html>
